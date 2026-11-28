@@ -449,7 +449,7 @@ Not measured: many requests on one connection (the tool does one), IPv6, a slow 
 * **The authority row gains `io_read`** (standard input), for every build: the row is derived from the code and the code can read
   it, so the row says so (`tools.toml` allows it with a comment; `introspect` says `stdin: "with --body-stdin"`). Nothing else
   changed in the row: still no file, no `net_in`, no `ffi`, and the hosts are the same.
-* **Same ceiling as `--body`: 65,536 bytes** (raised with `--max-request-bytes`, section 8.10). One byte more is read to tell "exactly the ceiling" from "more"; more is
+* **Same ceiling as `--body`: 65,536 bytes** (raised with `--max-request-bytes`, section 8.13). One byte more is read to tell "exactly the ceiling" from "more"; more is
   `fetch.request-body-too-large` (flag `--body-stdin`) and no socket is opened. An empty standard input is an empty body
   (`Content-Length: 0`), as `--body ""` is.
 * **Read before any socket opens**, so a refusal costs the network nothing and a slow writer on standard input is not under the
@@ -461,32 +461,6 @@ Not measured: many requests on one connection (the tool does one), IPv6, a slow 
   operand to replace). `tools/list` has no `stdin` property for `fetch`.
 * **Tests**: a body with a non-ASCII byte arrives whole with the right `Content-Length`; exactly 65,536 passes and 65,537 is
   refused with no request; empty is empty; the three rule cases above.
-
-## 8.10 `--max-request-bytes`: a larger request body, still bounded
-
-The first caller that needs more than 65,536 bytes is a publisher that creates GitHub git blobs (`POST /repos/{owner}/{repo}/git/blobs`,
-the file's content in base64 inside JSON): the files a patch touches in the repositories it maintains reach about 300 KB (a test vector
-of 293,096 bytes, a test file of 140,992), so a blob body is about 400 KB. Decisions:
-
-* **A flag, not a new ceiling for everyone.** `--max-request-bytes N`, 1 to 1,048,576, **default 65,536**: a call that does not pass it
-  behaves exactly as before (the same cap, the same rule). Out of range is `args.bad-value` and no socket is opened.
-* **One cap for both routes.** `--body` longer than the cap and standard input longer than the cap are both
-  `fetch.request-body-too-large`, as before; standard input is still read to at most the cap plus one byte, before any socket opens.
-  The rule's message now names the flag instead of the number.
-* **The ceiling is 1 MiB** because that is what the publisher needs with room to spare, and the response side already allows 16 MiB.
-  It is a constant in `fetchcore.cho` (`request_body_ceiling`), not a build input.
-* **The MCP server offers it** as a property (`generated/mcp/tools.cho`, regenerated): the server's route is `body`, and the same cap
-  applies to it.
-
-**Measured** *(2026-11-28, macOS arm64, compiler 5a5dd1f, a loopback `http` build, `scripts/maxrss.c`, five runs each; macOS reports the
-peak in bytes)*: a 65,536-byte body from standard input peaked at 2.13 to 2.16 MB resident (wall 3.1 to 4.1 ms, after a first cold run of
-218 ms); a 1,048,576-byte body with `--max-request-bytes 1048576` peaked at 3.88 to 4.13 MB (wall 17 to 29 ms). The server received every
-byte in all ten runs. The extra 1 MiB of body costs about 1.8 MB of peak memory: the body buffer and the request it is copied into.
-
-**Tests**: with `--max-request-bytes 10`, exactly 10 bytes pass and 11 are refused, for `--body` and for standard input, with no request
-sent for a refusal; 1,048,576 bytes from standard input arrive whole and 1,048,577 are refused; 0 and 1,048,577 are `args.bad-value`;
-a 409,634-byte JSON body (a 307,200-byte file of every byte value, base64) is posted over `https` to the loopback TLS server and
-decodes back to the file.
 
 ## 8.9 The hosts in the MCP schema
 
@@ -524,3 +498,29 @@ the hosts; it already did, in the row.)
 * **Schema**: `schemas/fetch.v1.json` lists the six methods (the response `method` enum also lacked `post`, which was already sent).
 * **Tests**: wire form of each verb (request line, `Content-Length`, `Content-Type`, no body for `delete`), an empty `put` body, `patch`
   from standard input, the refusals, and 302 not followed / 308 followed for each of the three with the method and body kept.
+
+## 8.13 `--max-request-bytes`: a larger request body, still bounded
+
+The first caller that needs more than 65,536 bytes is a publisher that creates GitHub git blobs (`POST /repos/{owner}/{repo}/git/blobs`,
+the file's content in base64 inside JSON): the files a patch touches in the repositories it maintains reach about 300 KB (a test vector
+of 293,096 bytes, a test file of 140,992), so a blob body is about 400 KB. Decisions:
+
+* **A flag, not a new ceiling for everyone.** `--max-request-bytes N`, 1 to 1,048,576, **default 65,536**: a call that does not pass it
+  behaves exactly as before (the same cap, the same rule). Out of range is `args.bad-value` and no socket is opened.
+* **One cap for both routes.** `--body` longer than the cap and standard input longer than the cap are both
+  `fetch.request-body-too-large`, as before; standard input is still read to at most the cap plus one byte, before any socket opens.
+  The rule's message now names the flag instead of the number.
+* **The ceiling is 1 MiB** because that is what the publisher needs with room to spare, and the response side already allows 16 MiB.
+  It is a constant in `fetchcore.cho` (`request_body_ceiling`), not a build input.
+* **The MCP server offers it** as a property (`generated/mcp/tools.cho`, regenerated): the server's route is `body`, and the same cap
+  applies to it.
+
+**Measured** *(2026-11-28, macOS arm64, compiler 5a5dd1f, a loopback `http` build, `scripts/maxrss.c`, five runs each; macOS reports the
+peak in bytes)*: a 65,536-byte body from standard input peaked at 2.13 to 2.16 MB resident (wall 3.1 to 4.1 ms, after a first cold run of
+218 ms); a 1,048,576-byte body with `--max-request-bytes 1048576` peaked at 3.88 to 4.13 MB (wall 17 to 29 ms). The server received every
+byte in all ten runs. The extra 1 MiB of body costs about 1.8 MB of peak memory: the body buffer and the request it is copied into.
+
+**Tests**: with `--max-request-bytes 10`, exactly 10 bytes pass and 11 are refused, for `--body` and for standard input, with no request
+sent for a refusal; 1,048,576 bytes from standard input arrive whole and 1,048,577 are refused; 0 and 1,048,577 are `args.bad-value`;
+a 409,634-byte JSON body (a 307,200-byte file of every byte value, base64) is posted over `https` to the loopback TLS server and
+decodes back to the file.
