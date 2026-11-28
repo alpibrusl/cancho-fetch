@@ -365,6 +365,50 @@ class Fetch(unittest.TestCase):
         self.assertEqual((rc, self.rule(doc)), (2, "fetch.request-body-too-large"))
         self.assertEqual(len(s.requests), 2)
 
+    def test_max_request_bytes_raises_and_lowers_the_body_cap(self):
+        s = self.serve(lambda req: ok())
+        # exactly the cap passes, one more is refused before a socket opens, for --body and for standard input
+        rc, doc, _ = run(OPEN, "--max-request-bytes", "10", "--body", "x" * 10, "--content-type", "text/plain", "post", "/")
+        self.assertEqual(rc, 0, doc)
+        self.assertEqual(self.rule(run(OPEN, "--max-request-bytes", "10", "--body", "x" * 11, "--content-type", "text/plain", "post", "/")[1]), "fetch.request-body-too-large")
+        rc, doc, _ = run(OPEN, "--max-request-bytes", "10", "--body-stdin", "--content-type", "text/plain", "post", "/", stdin="y" * 10)
+        self.assertEqual(rc, 0, doc)
+        rc, doc, _ = run(OPEN, "--max-request-bytes", "10", "--body-stdin", "--content-type", "text/plain", "post", "/", stdin="y" * 11)
+        self.assertEqual((rc, self.rule(doc)), (2, "fetch.request-body-too-large"))
+        self.assertEqual(len(s.requests), 2)
+        # the ceiling: 1048576 is accepted, and a body of exactly that size is sent whole
+        big = "z" * 1048576
+        rc, doc, _ = run(OPEN, "--max-request-bytes", "1048576", "--body-stdin", "--content-type", "text/plain", "post", "/", stdin=big)
+        self.assertEqual(rc, 0, doc)
+        self.assertIn(b"Content-Length: 1048576\r\n", s.requests[2])
+        self.assertTrue(s.requests[2].endswith(b"\r\n\r\n" + big.encode()))
+        rc, doc, _ = run(OPEN, "--max-request-bytes", "1048576", "--body-stdin", "--content-type", "text/plain", "post", "/", stdin=big + "z")
+        self.assertEqual((rc, self.rule(doc)), (2, "fetch.request-body-too-large"))
+        self.assertEqual(len(s.requests), 3)
+
+    def test_max_request_bytes_out_of_range_is_bad_value(self):
+        s = self.serve(lambda req: ok())
+        for v in ("0", "1048577"):
+            rc, doc, _ = run(OPEN, "--max-request-bytes", v, "--body", "x", "--content-type", "text/plain", "post", "/")
+            self.assertEqual((rc, self.rule(doc)), (2, "args.bad-value"), v)
+        self.assertEqual(s.requests, [])
+
+    def test_a_400_kb_json_body_over_https(self):
+        # what Forge's publisher sends: a GitHub blob, base64 in JSON, larger than one TLS record many times over
+        import base64
+        raw = bytes(range(256)) * 1200  # 307200 bytes, every byte value
+        body = '{"content":"%s","encoding":"base64"}' % base64.b64encode(raw).decode()
+        self.assertGreater(len(body), 400000)
+        s = self.tls_server("good", TLS_OK)
+        rc, doc, _ = run(OPEN, "--host", "localhost:%d" % TLS_OK, "--max-request-bytes", "1048576", "--body-stdin", "--content-type", "application/json", "post", "/repos/a/b/git/blobs", stdin=body)
+        self.assertEqual(rc, 0, doc)
+        req = s.requests[0]
+        self.assertIn(b"Content-Length: %d\r\n" % len(body), req)
+        sent = req.partition(b"\r\n\r\n")[2]
+        self.assertEqual(sent, body.encode())
+        import json
+        self.assertEqual(base64.b64decode(json.loads(sent)["content"]), raw)
+
     def test_standard_input_body_rules(self):
         s = self.serve(lambda req: ok())
         self.assertEqual(self.rule(run(OPEN, "--body", "a", "--body-stdin", "--content-type", "text/plain", "post", "/", stdin="b")[1]), "args.conflict")
@@ -715,7 +759,7 @@ class Fetch(unittest.TestCase):
         """A `;` in a help text splits a row of the flag table: the flags then list garbage (found by the MCP generator)."""
         rc, doc, _ = run(STRICT, "introspect")
         names = [f["name"] for f in doc["flags"]]
-        self.assertEqual(names, ["--host", "--max-bytes", "--timeout-ms", "--accept", "--body", "--body-stdin", "--content-type", "--max-redirects", "--format"])
+        self.assertEqual(names, ["--host", "--max-bytes", "--timeout-ms", "--accept", "--body", "--body-stdin", "--content-type", "--max-request-bytes", "--max-redirects", "--format"])
         for f in doc["flags"]:
             self.assertIn(f["kind"].split(":")[0], ("text", "nat", "choice", "bool"), f)
             self.assertTrue(f["help"], f)
